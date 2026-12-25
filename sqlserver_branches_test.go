@@ -132,7 +132,7 @@ func TestNewSqlServerStorage_Branches(t *testing.T) {
 
 	info := &storage.LockInformation{OwnerId: "owner"}
 	mock2.ExpectExec("INSERT INTO").WillReturnError(errors.New("Violation of PRIMARY KEY constraint"))
-	assert.ErrorIs(t, s.CreateWithVersion(context.Background(), "lock", 1, info), storage_lock.ErrVersionMiss)
+	assert.ErrorIs(t, s.CreateWithVersion(context.Background(), "lock", 1, info), storage_lock.ErrLockAlreadyExists)
 	mock2.ExpectExec("INSERT INTO").WillReturnError(errors.New("other"))
 	assert.EqualError(t, s.CreateWithVersion(context.Background(), "lock", 1, info), "other")
 	mock2.ExpectExec("INSERT INTO").WillReturnResult(sqlmock.NewResult(1, 1))

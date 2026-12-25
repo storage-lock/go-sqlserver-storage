@@ -36,7 +36,8 @@ func NewSqlServerStorage(ctx context.Context, options *SqlServerStorageOptions) 
 	baseStorageOption := sql_based_storage.NewSqlBasedStorageOptions().
 		SetConnectionManager(options.ConnectionManager).
 		SetSqlProvider(sql_based_storage.NewSql92Provider()).
-		SetTableFullName(options.TableName)
+		SetTableFullName(options.TableName).
+		SetTimeProvider(options.TimeProvider)
 	// 这里的 provider、连接管理器和表名都由本构造函数补齐，NewSqlBasedStorage 的校验不会失败。
 	baseStorage, _ := sql_based_storage.NewSqlBasedStorage(baseStorageOption)
 
@@ -99,15 +100,19 @@ func (x *SqlServerStorage) Init(ctx context.Context) (returnError error) {
 	//   )
 	//GO`
 	// 这个语法是可以的
+	// 列类型修正：lock_information_json_string 原为 VARCHAR(255)，存不下带 Waiter 队列 /
+	// 共享读锁 ReadOwners 集合的锁信息（序列化后轻易超过 255 字符），INSERT 会直接报
+	// "String or binary data would be truncated"，在 sqlserver 上表现为持锁失败。
+	// 改用 VARCHAR(MAX)（SQL Server 存大文本的事实标准，上限 2GB）。
 	createTableSql := `IF NOT EXISTS (
 	SELECT * FROM sys.tables t
 	JOIN sys.schemas s ON (t.schema_id = s.schema_id)
 	WHERE s.name = 'dbo' AND t.name = '%s')
 CREATE TABLE %s (
     lock_id VARCHAR(255) NOT NULL PRIMARY KEY,
-    owner_id VARCHAR(255) NOT NULL, 
+    owner_id VARCHAR(255) NOT NULL,
     version BIGINT NOT NULL,
-    lock_information_json_string VARCHAR(255) NOT NULL
+    lock_information_json_string VARCHAR(MAX) NOT NULL
 	   );`
 
 	_, err = db.ExecContext(ctx, fmt.Sprintf(createTableSql, tableFullName, tableFullName))
@@ -153,10 +158,13 @@ func (x *SqlServerStorage) CreateWithVersion(ctx context.Context, lockId string,
 	returnError = x.SqlBasedStorage.CreateWithVersion(ctx, lockId, version, lockInformation)
 	if returnError != nil {
 		errorMsg := returnError.Error()
-		// 把SqlServer主键重复的错误转换为StorageLock框架内部的Version Miss的错误
+		// 主键重复 = 锁记录已存在，按 Storage 契约返回 ErrLockAlreadyExists。
+		// 曾误映射为 ErrVersionMiss：二者在 Lock/TryLock 的抢占重试里等价，但到了
+		// lockNotExists（竞态下另一竞争者先插入）只有 ErrVersionMiss 被视为可重试，
+		// 改为 AlreadyExists 后与 mysql/oracle/db2 等其它方言口径一致。
 		// panic: mssql: Violation of PRIMARY KEY constraint 'PK__storage___AE35FA63FDC73D2D'. Cannot insert duplicate key in object 'dbo.storage_lock'. The duplicate key value is (35dc907fdbef4eb6b61718c6d083492d).
 		if strings.Contains(errorMsg, "Violation of PRIMARY KEY constraint") {
-			return storage_lock.ErrVersionMiss
+			return storage_lock.ErrLockAlreadyExists
 		}
 	}
 	return returnError
@@ -222,6 +230,11 @@ func (x *SqlServerStorage) CreateWithVersion(ctx context.Context, lockId string,
 //}
 
 func (x *SqlServerStorage) GetTime(ctx context.Context) (now time.Time, returnError error) {
+
+	// 与 SQL 基类一致：注入了外部时间源就走注入的，不再查库。
+	if x.options != nil && x.options.TimeProvider != nil {
+		return x.options.TimeProvider.GetTime(ctx)
+	}
 
 	db, err := x.options.ConnectionManager.Take(ctx)
 	if err != nil {
