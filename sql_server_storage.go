@@ -90,8 +90,12 @@ func (x *SqlServerStorage) Init(ctx context.Context) (returnError error) {
 
 	// 创建存储锁信息需要的表
 	tableFullName := x.options.TableName
-	// TODO 2023-8-9 00:09:08 跟驱动名称是不是有关
-	// 这个语法好像执行不过去
+	// 建表语法说明（原注释里的疑问已定论）：IF NOT EXISTS (...) 是 SQL Server 的 T-SQL 语法，
+	// 与驱动名称无关，换 T-SQL 方言的驱动都成立；真正约束是它只认 sys.tables/sys.schemas
+	// 这类系统视图，PG/MySQL 的写法在这里执行不过去。下面两段被注释掉的旧写法只是历史存档：
+	// 上面那版用 SYSOBJECTS + XTYPE='U' 判断表是否存在（自 SQL Server 2005 起被 sys.tables 取代，
+	// 兼容视图仍在但不推荐），更要命的是它的 CREATE 列清单里缺 owner_id 列——建出来的表结构与
+	// 下面实际使用的 INSERT（带 owner_id）不一致，插入会直接失败，所以必须用下面这版。
 	//createTableSql := `IF NOT EXISTS (SELECT * FROM SYSOBJECTS WHERE NAME='%s' AND XTYPE='U')
 	//   CREATE TABLE %s (
 	//       lock_id VARCHAR(255) NOT NULL PRIMARY KEY,

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- docs: 建表语句处的历史疑问（是否与驱动名称有关）落成结论注释：`IF NOT EXISTS` 是 T-SQL 语法与驱动无关，旧版因缺 `owner_id` 列必须弃用。
+
 ## v0.1.3
 _发布日期：2026-12-30_
 
